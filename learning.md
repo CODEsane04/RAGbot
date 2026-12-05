@@ -46,3 +46,284 @@ How do I create and activate a Python virtual environment, and what is actually 
 - **Never commit `.venv/` to Git:** Always add `.venv/` to `.gitignore`.
 - **Per-terminal state:** Opening a new terminal tab starts with the default shell `PATH`—run `source .venv/bin/activate` again.
 - **Python version matters:** A venv inherits the Python version used to create it. If a package needs Python 3.10+, create the venv using that specific binary (e.g., `python3.11 -m venv .venv`).
+
+---
+
+## 2. Using Gemini Models with LangChain: Required Libraries
+
+### Question
+I want to use Gemini models with LangChain. What other libraries do I need to install?
+
+### Mental Model (What & Why)
+- **Modular architecture:** `langchain` only contains high-level orchestration and abstractions (`langchain-core`). Provider-specific integrations live in separate packages (`langchain-<provider>`) so you don't have to install every LLM vendor's SDK.
+- **Two Google paths (Trade-off):**
+  1. **`langchain-google-genai`** → Uses the **Gemini Developer API** (authenticate with a `GOOGLE_API_KEY` from Google AI Studio). Best for local development, prototypes, and personal projects.
+  2. **`langchain-google-vertexai`** → Uses **Google Cloud Vertex AI** (authenticate via GCP project & IAM/service account). Best for enterprise GCP workloads.
+- **Secrets management:** **`python-dotenv`** loads `GOOGLE_API_KEY` from a `.env` file into `os.environ` so API keys are never hardcoded or committed to Git.
+
+### Minimal Packages to Add
+- `langchain-google-genai` (brings in Google's GenAI SDK and provides `ChatGoogleGenerativeAI` + `GoogleGenerativeAIEmbeddings`)
+- `python-dotenv` (loads `.env` secrets safely)
+
+---
+
+## 3. Debugging "Credentials Missing" with `langchain-google-genai` & `.env`
+
+### Question
+I have my Gemini API key in `.env`, why does `test.py` still say credentials are missing?
+
+### Root Causes
+1. **Environment variable name mismatch:** `langchain-google-genai` (`ChatGoogleGenerativeAI`) looks for **`GOOGLE_API_KEY`** by default, whereas `.env` had **`GEMINI_API_KEY`**.
+2. **`load_dotenv()` working directory trap:** Calling `load_dotenv()` with no arguments searches from the **current working directory (CWD)** upward—not relative to the Python file. If you run `python project_bend/test.py` from the repo root, it won't see `project_bend/.env`.
+
+### How to Fix
+- Rename `GEMINI_API_KEY` → `GOOGLE_API_KEY` in `.env` (or pass `google_api_key=os.getenv("GEMINI_API_KEY")` explicitly).
+- Either run the script from inside `project_bend/`, or load `.env` relative to `__file__` using `pathlib.Path(__file__).resolve().parent / ".env"`.
+
+---
+
+## 4. Changing / Upgrading a Virtual Environment's Python Version
+
+### Question
+How can I update my `.venv`'s Python version to 3.11 or higher?
+
+### Mental Model (Why)
+- You **cannot** upgrade a `.venv`'s Python version in place. A virtual environment's symlinks and compiled `site-packages/` C-extensions are tied to a specific Python minor version (e.g., `3.9` vs `3.12`).
+- Virtual environments are meant to be **disposable**—your `requirements.txt` is what makes them reproducible. To change Python versions, you **delete `.venv` and recreate it** with the target Python binary.
+
+### Steps (Using `python3.12` or `uv`)
+1. Deactivate if active: `deactivate`
+2. Delete the old environment: `rm -rf .venv`
+3. Recreate with Python 3.12:
+   - Standard `venv`: `python3.12 -m venv .venv`
+   - Or with `uv` (can also fetch any Python version): `uv venv --python 3.12`
+4. Activate and reinstall:
+   ```zsh
+   source .venv/bin/activate
+   pip install -r project_bend/requirements.txt
+   ```
+5. Verify: `python --version`
+
+---
+
+## 5. Recursive Text Chunking in LangChain: Required Library & Mental Model
+
+### Question
+What libraries do we need to use a recursive text chunker for chunking data?
+
+### Library
+- **`langchain-text-splitters`** — provides `RecursiveCharacterTextSplitter` (`from langchain_text_splitters import RecursiveCharacterTextSplitter`).
+  - *(Note: Even if `langchain` installs it transitively, adding `langchain-text-splitters` explicitly to `requirements.txt` is best practice.)*
+  - *(Optional)*: `tiktoken` or `transformers` is only needed if you want **token-based** length measurement instead of character count.
+
+### Mental Model (What & Why)
+- **How it works:** `RecursiveCharacterTextSplitter` tries a list of separators in priority order — by default `["\n\n", "\n", " ", ""]` (paragraphs → lines → words → characters). It only moves to the next separator if a resulting piece still exceeds `chunk_size`.
+- **Why use it:** Keeps semantically related text together (unlike naive fixed-character slicing), while `chunk_overlap` carries a sliding window of context across boundaries.
+- **RAG design trade-off:** `chunk_size` shouldn't just fit your LLM—it must also fit your **bi-encoder** and **cross-encoder** (many cross-encoders cap at ~512 tokens ≈ 1,500–2,000 characters).
+
+---
+
+## 6. Memory in a RAG Chatbot & Choosing a Vector Database
+
+### Question
+1. What is different when building a memory-based RAG chatbot vs. a stateless one, and how should I maintain memory?
+2. Which vector database should I use to store my embeddings?
+
+### Mental Model: Memory in RAG
+Unlike a normal chatbot, you cannot just stuff `chat_history` into the final prompt and call it a day.
+- **The Retrieval Problem:** Follow-up questions like *"Explain that second point"* or *"Why did he say that?"* have pronouns/references that a retriever (BM25 / Bi-encoder) cannot resolve on its own.
+- **Two-part solution:**
+  1. **History-Aware Query Rewriting:** When `chat_history` is non-empty, use an LLM call to rewrite `(chat_history, question)` into a self-contained **standalone query** *before* hitting the retriever.
+  2. **Conversational Generation:** Pass `chat_history` + retrieved chunks + user question to the final LLM.
+- **Ways to store memory:**
+  - **Sliding window (`last k turns`)** in Python / LangGraph state → simple, prevents token bloat, great for practice.
+  - **Persistent store (SQLite / LangGraph checkpointer)** → survives restarts and supports multiple conversation threads.
+
+### Vector Database Options (Trade-offs)
+- **Chroma (`langchain-chroma`):** Local-first, persists to disk easily, supports metadata filtering (e.g., `video_id`). Great default for multi-video local RAG.
+- **FAISS (`faiss-cpu`):** Ultra-fast vector index library (not a full DB); manual save/load, weaker metadata filtering.
+- **Qdrant (`langchain-qdrant`):** Runs locally on disk without Docker, supports strong filtering and native hybrid (dense + sparse) vectors.
+
+---
+
+## 7. Using `RecursiveCharacterTextSplitter` in LangChain
+
+### Question
+How do I use `RecursiveCharacterTextSplitter` in LangChain?
+
+### Key Parameters
+- `chunk_size`: Max size per chunk (default `4000` characters). Must fit your embedding/reranker limits.
+- `chunk_overlap`: Overlapping characters shared between adjacent chunks (default `200`, usually ~10–20% of `chunk_size`) to preserve context across splits.
+- `separators`: Priority list of split characters (default `["\n\n", "\n", " ", ""]`).
+- `length_function`: How size is measured (default `len` for characters).
+
+### 3 Methods (Input → Output)
+1. `split_text(text)` → `str` in, `list[str]` out (no metadata).
+2. `create_documents([text], metadatas=[{...}])` → `str` in, `list[Document]` out (attaches metadata like `video_id`).
+3. `split_documents(docs)` → `list[Document]` in, `list[Document]` out (preserves existing metadata).
+
+---
+
+## 8. Connecting & Storing Embeddings in Qdrant (Local & Cloud) with LangChain
+
+### Question
+How can I connect to Qdrant and store embeddings in it? Is Qdrant Cloud compatible with LangChain?
+
+### Compatibility & Library
+- **Yes, Qdrant Cloud is 100% compatible** with LangChain via **`langchain-qdrant`** (`QdrantVectorStore`), which wraps `qdrant-client`.
+- The exact same `QdrantVectorStore` API works across **Qdrant Cloud** (`url` + `api_key`), **local disk** (`path="./qdrant_db"`), **in-memory** (`location=":memory:"`), and **Docker** (`url="http://localhost:6333"`).
+
+### Two Ways to Store Embeddings
+1. **`QdrantVectorStore.from_documents(docs, embedding, url=..., api_key=..., collection_name=...)`**
+   - One-liner that creates the collection (if missing), embeds `docs`, and uploads vectors + metadata.
+   - *Trade-off:* Re-running on the same video inserts duplicate chunks unless you pass `ids` or deduplicate.
+2. **Explicit `QdrantClient` + `QdrantVectorStore(...)` + `.add_documents(docs, ids=...)`**
+   - Better for production/multi-video RAG: lets you create the collection once, filter/delete by `video_id`, or pass deterministic `ids` (e.g. `f"{video_id}_{i}"`) so re-indexing **upserts** instead of duplicating.
+
+---
+
+## 9. Preventing Duplicate Embeddings in Qdrant (Idempotent Indexing)
+
+### Question
+If I run `QdrantVectorStore.from_documents(...)` multiple times on the same file/video, will the texts get embedded and stored multiple times?
+
+### Answer
+**Yes.** By default, `from_documents(...)` generates random UUIDs for each chunk on every run—meaning you pay for embedding API calls again and store duplicate chunks (which degrades retrieval and evaluation).
+
+### Two-Layer Fix
+1. **Check before embedding (saves API calls + time):** Query `QdrantClient.count(...)` with a `Filter` on `metadata.video_id == video_id`. If `count > 0`, skip chunking/embedding and reuse the existing collection.
+2. **Deterministic UUIDs (prevents duplicates on re-index):** Generate `uuid.uuid5(uuid.NAMESPACE_URL, f"{video_id}_{i}")` for each chunk and pass `ids=...` so Qdrant **upserts** instead of inserting duplicates.
+
+---
+
+## 10. Why `similarity_search()` Still Performs Hybrid Retrieval in Qdrant
+
+### Question
+Won't `vector_store.similarity_search()` only return dense-similarity results instead of hybrid retrieval?
+
+### Answer
+**No—it still performs hybrid retrieval** as long as `retrieval_mode=RetrievalMode.HYBRID` is set on `QdrantVectorStore`.
+- `similarity_search` is just **LangChain's standard `VectorStore` interface method name** (and `as_retriever()` calls it under the hood).
+- Internally, `QdrantVectorStore.similarity_search()` checks `retrieval_mode`:
+  - `RetrievalMode.DENSE` → dense vector search only
+  - `RetrievalMode.SPARSE` → sparse BM25 search only
+  - **`RetrievalMode.HYBRID`** → embeds the query with **both** `embedding` and `sparse_embedding`, runs both searches in Qdrant, and fuses them with **Reciprocal Rank Fusion (RRF)** into one hybrid-ranked list.
+
+---
+
+## 11. Cross-Encoder Reranking (Top-15 Hybrid → Top-5/7)
+
+### Question
+How do I use a Cross-Encoder to rerank and pick the top 5 or 7 chunks from the 15 retrieved chunks?
+
+### Mental Model (Bi-Encoder vs. Cross-Encoder)
+- **Bi-Encoder (Stage 1):** Encodes `query` and `chunk` separately into vectors and compares them. Fast, high recall, but misses fine-grained token interactions.
+- **Cross-Encoder (Stage 2):** Feeds `[CLS] query [SEP] chunk [SEP]` **jointly** into a Transformer so every query token attends to every chunk token, outputting a single relevance score. Too slow for the whole DB, so we run it only on the top ~15 hybrid candidates and keep the top 5–7.
+
+### Library & Models
+- **Library:** `sentence-transformers` (`from sentence_transformers import CrossEncoder`)
+- **Models:**
+  - `cross-encoder/ms-marco-MiniLM-L-6-v2` (fast, lightweight, great for CPU)
+  - `BAAI/bge-reranker-base` (higher accuracy, heavier)
+
+### 4-Step Pattern
+1. Initialize `CrossEncoder(model_name)` **once** (in `__init__`, not per query).
+2. Create pairs: `[(query, doc.page_content) for doc in docs]`.
+3. Score: `scores = reranker.predict(pairs)`.
+4. Sort `(doc, score)` descending and slice `[:5]` (or `[:7]`).
+
+---
+
+## 12. Checking If a Video Is Already Indexed in Qdrant
+
+### Question
+How do I check Qdrant before indexing so I skip fetching/chunking/embedding if `video_id` already exists in the collection? Should this check go in `Indexing.__init__`?
+
+### Architecture & Design
+- **Where to put the check:** **Not** in `__init__` (Python constructors must return `None` and shouldn't do heavy network I/O). Store `self.url` and `self.video_id` in `__init__`, then run `is_already_indexed()` at the start of `embed_and_store_data()` so you skip **both** YouTube transcript fetching and embedding when already indexed.
+
+### How to Check in Qdrant (`qdrant_client`)
+1. **Check collection existence first:** `client.collection_exists(collection_name)` — avoids a 404 error on the very first run before `"yt_rag"` is created.
+2. **Payload index requirement (Qdrant Cloud):** LangChain stores metadata keys under `"metadata.<field>"` (so `"metadata.video_id"`). Qdrant Cloud requires a `KEYWORD` payload index on `"metadata.video_id"` before filtering on it (`client.create_payload_index(..., field_name="metadata.video_id", field_schema=PayloadSchemaType.KEYWORD)`).
+3. **Count matching points:** Use `client.count(...)` with `Filter(must=[FieldCondition(key="metadata.video_id", match=MatchValue(value=video_id))])`. If `result.count > 0`, the video is already indexed.
+
+---
+
+## 13. How Chunk Metadata Gets Stored in Qdrant During Ingestion
+
+### Question
+We set metadata during chunking, not explicitly during ingestion (`from_documents`). How did the metadata get registered with the embeddings in Qdrant?
+
+### How It Works
+1. **Chunking (`splitter.create_documents`)** returns a `list[Document]`, not plain strings. Every `Document` carries two attributes:
+   - `doc.page_content` (the chunk text)
+   - `doc.metadata` (a copy of `{"url": ..., "video_id": ...}` attached to each chunk)
+2. **Ingestion (`QdrantVectorStore.from_documents`)** unpacks each `Document`:
+   - **Vectors:** Only `doc.page_content` is sent to the dense & sparse embedding models (metadata is *not* embedded).
+   - **Payload:** `langchain-qdrant` writes `doc.page_content` and `doc.metadata` into the Qdrant point's JSON **payload** alongside the vectors:
+     `{"page_content": "...", "metadata": {"url": "...", "video_id": "..."}}`
+   - Because vectors and payload live on the same Qdrant point ID, you can filter by `"metadata.video_id"` at query/check time.
+
+---
+
+## 14. Qdrant Payload Indexes: What They Are & How Often to Create Them
+
+### Questions
+1. What does `create_payload_index(..., field_name="metadata.video_id", field_schema=PayloadSchemaType.KEYWORD)` mean?
+2. If I run `create_payload_index` inside my existence check on every request, will Qdrant rebuild the index every time?
+
+### Answers
+1. **What a payload index is:**
+   - Every Qdrant point stores **vectors** + a **payload** (JSON metadata).
+   - A payload index works like a **SQL column index**—it maps each `video_id` value directly to its matching point IDs so Qdrant doesn't have to scan every point's JSON payload.
+   - **Qdrant Cloud** rejects filtered `count()` or `similarity_search(..., filter=...)` calls on unindexed payload fields (`400 Index required`).
+   - `PayloadSchemaType.KEYWORD` indexes the field for **exact-match** string filters (`MatchValue`). The index applies to the whole field across the collection, so future videos are indexed automatically.
+2. **Does it rebuild every time?**
+   - **On the DB side: No**—`create_payload_index` is **idempotent**; if the index already exists, Qdrant does not recompute it.
+   - **On the network side:** Calling it on every check still makes an extra API round-trip. Better practice is to call `create_payload_index` **once** when creating/indexing the collection (or check `client.get_collection(collection_name).payload_schema` first).
+3. **Would `similarity_search(..., filter=...)` be blocked without the index?**
+   - **Yes on Qdrant Cloud:** Strict payload indexing is enforced, so any filtered `similarity_search` or `count` on an unindexed field is rejected (`400 Index required`).
+   - **Local/Docker Qdrant:** Allows unindexed filters by falling back to a slower full scan (which is why this error often surprises people when moving to Qdrant Cloud).
+4. **Where should `create_payload_index` live, and what if the collection doesn't exist yet?**
+   - Calling `create_payload_index` before the collection exists raises a **`404 Not Found`** error (`Collection doesn't exist`).
+   - Place it **right after `QdrantVectorStore.from_documents(...)` inside `embed_and_store_data()`**: `from_documents` guarantees the collection exists, and `check_existance()` stays clean (only `collection_exists` + `count`). Optionally guard it with `if "metadata.video_id" not in client.get_collection(collection_name).payload_schema:` so it only runs once in the collection's lifetime.
+
+---
+
+## 15. Avoiding Per-Request Model Reloading in FastAPI (Latency & Lifecycle Design)
+
+### The Problem
+If heavy objects (`CrossEncoder`, `FastEmbedSparse`, `QdrantVectorStore`, `GoogleGenerativeAIEmbeddings`, `ChatGoogleGenerativeAI`) are instantiated **inside** a request handler (or inside a class instantiated per request), every API call reloads model weights from disk into RAM and re-establishes DB connections—adding seconds of avoidable latency to every request.
+
+### The Core Mental Model
+For every object in a backend, ask:
+> **"Is this shared infrastructure (request-independent), or per-request data (request-dependent)?"**
+
+- **Shared infrastructure (initialize ONCE at server startup):**
+  - Embedding models (`GoogleGenerativeAIEmbeddings`, `FastEmbedSparse`)
+  - Vector store / DB client (`QdrantClient`, `QdrantVectorStore`)
+  - Reranker (`CrossEncoder`)
+  - LLM & prompt templates (`ChatGoogleGenerativeAI`, `PromptTemplate`)
+- **Per-request data (pass as method arguments, NOT `__init__`):**
+  - `user_query`, `yt_url`, `video_id`, retrieved `docs`
+
+### The Clean Pattern
+1. **Service class (`Retrieval`)**: Take **no** `user_query` in `__init__(self)`. Load all heavy models and DB connections in `__init__`, and accept `user_query` / `docs` in methods (`retrieve_topk(user_query)`, `rerank_topk(topk_docs, user_query)`).
+2. **Server (`fast_server_ytrag.py`)**: Instantiate `retriever = Retrieval()` **once** at module/startup level (next to `llm`). Request handlers simply call methods on that already-warm `retriever` instance.
+
+### Trade-off
+- **Startup time vs. Request latency:** The server takes a few extra seconds once at boot to load models into RAM (and holds that RAM while running), in exchange for **dramatically lower per-request latency** and no repeated disk/network overhead.
+
+
+
+
+
+
+
+
+
+
+
+
+
+

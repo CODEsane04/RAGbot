@@ -1,0 +1,396 @@
+.app-shell {
+  height: 100dvh;
+  width: 100%;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bg);
+}
+
+/* Top minimal header */
+.topbar {
+  height: 60px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 28px;
+  border-bottom: 1px solid var(--border);
+  background-color: var(--bg);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  user-select: none;
+}
+
+.brand-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background-color: var(--accent);
+  flex-shrink: 0;
+}
+
+.brand-name {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--text);
+}
+
+.topbar-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.video-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.video-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--accent);
+}
+
+.reset-btn {
+  padding: 6px 12px;
+  border-radius: 8px;
+  background-color: transparent;
+  border: 1px solid var(--border-strong);
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.reset-btn:hover {
+  background-color: var(--surface);
+  color: var(--text);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+/* Landing view (Idle + Indexing) */
+.landing-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.landing-card {
+  width: 100%;
+  max-width: 620px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.landing-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.landing-title {
+  margin: 0;
+  font-size: clamp(28px, 4vw, 38px);
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  color: var(--text);
+}
+
+.landing-subtitle {
+  margin: 8px 0 0;
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+/* Matte input bar (shared style for URL & Question) */
+.input-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 7px 7px 16px;
+  border-radius: 14px;
+  background-color: var(--surface);
+  border: 1px solid var(--border-strong);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.input-bar:focus-within {
+  border-color: var(--accent);
+  background-color: var(--surface-elevated);
+}
+
+.input-bar.is-disabled {
+  opacity: 0.65;
+}
+
+.matte-input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--text);
+  font-size: 14.5px;
+  line-height: 1.4;
+}
+
+.matte-input::placeholder {
+  color: var(--text-dim);
+}
+
+.matte-input:disabled {
+  cursor: not-allowed;
+}
+
+.primary-btn {
+  flex-shrink: 0;
+  padding: 10px 18px;
+  border-radius: 10px;
+  border: none;
+  background-color: var(--accent);
+  color: #0e0e0f;
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+}
+
+.primary-btn:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+}
+
+.primary-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Static (non-spinning) loader card */
+.static-loader {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.static-loader-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.static-loader-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: var(--accent);
+  flex-shrink: 0;
+}
+
+.static-loader-text {
+  font-size: 13.5px;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.static-loader-sub {
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.static-loader-track {
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background-color: var(--surface-elevated);
+  overflow: hidden;
+}
+
+.static-loader-fill {
+  width: 48%;
+  height: 100%;
+  background-color: var(--accent);
+  border-radius: 999px;
+}
+
+.error-banner {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background-color: var(--error-subtle);
+  border: 1px solid rgba(217, 107, 107, 0.25);
+  color: var(--error);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+/* Q&A Workspace (after indexing succeeds) */
+.chat-workspace {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 20px 24px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.messages-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-right: 4px;
+}
+
+.messages-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.messages-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.messages-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--border-strong);
+  border-radius: 999px;
+}
+
+.empty-chat {
+  margin: auto 0;
+  text-align: center;
+  padding: 32px 20px;
+  border-radius: 14px;
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.empty-chat-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.empty-chat-sub {
+  margin: 6px 0 0;
+  font-size: 13.5px;
+  color: var(--text-muted);
+}
+
+.msg-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.msg-row.user {
+  align-items: flex-end;
+}
+
+.msg-row.assistant,
+.msg-row.error {
+  align-items: flex-start;
+}
+
+.msg-label {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  padding: 0 4px;
+}
+
+.msg-row.user .msg-label {
+  color: var(--accent);
+}
+
+.msg-bubble {
+  max-width: 88%;
+  padding: 13px 16px;
+  border-radius: 12px;
+  font-size: 14.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.msg-row.user .msg-bubble {
+  background-color: var(--accent-subtle);
+  border: 1px solid rgba(217, 119, 87, 0.28);
+  color: var(--text);
+}
+
+.msg-row.assistant .msg-bubble {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+.msg-row.error .msg-bubble {
+  background-color: var(--error-subtle);
+  border: 1px solid rgba(217, 107, 107, 0.25);
+  color: var(--error);
+}
+
+.chat-pending {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 13.5px;
+  color: var(--text-muted);
+  align-self: flex-start;
+}
+
+.chat-composer {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.composer-hint {
+  font-size: 12px;
+  color: var(--text-dim);
+  padding-left: 4px;
+}

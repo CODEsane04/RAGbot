@@ -314,16 +314,115 @@ For every object in a backend, ask:
 ### Trade-off
 - **Startup time vs. Request latency:** The server takes a few extra seconds once at boot to load models into RAM (and holds that RAM while running), in exchange for **dramatically lower per-request latency** and no repeated disk/network overhead.
 
+---
 
+## 16. Do LLMs See `Field(description=...)` in Structured Output Schemas?
 
+### Question
+When writing a structured output schema (Pydantic `BaseModel`), does the LLM actually receive `Field(description=...)`, or is it just for developer reference?
 
+### Answer
+**Yes — the model receives it.** `Field(description=...)` is **not** just a comment for humans; it is part of the instructions sent to the LLM.
 
+### How It Works Under the Hood
+When you pass a Pydantic `BaseModel` to `llm.with_structured_output(Schema)` in LangChain:
+1. Pydantic converts your Python class into a **JSON Schema** via `Schema.model_json_schema()`.
+2. Everything in that schema gets serialized:
+   - **Class name & docstring** → top-level `"title"` and `"description"`
+   - **Field names** → keys under `"properties"`
+   - **Type annotations** (`list[str]`, `int`, `Literal[...]`) → `"type"`, `"items"`, `"enum"`
+   - **`Field(description="...")`** → `"description"` on each property
+3. LangChain sends that JSON Schema to the model provider via either:
+   - **Native structured output / constrained decoding** (e.g., Gemini `response_schema`, OpenAI strict JSON Schema), or
+   - **Tool / function calling** (schema registered as a tool's `parameters`).
+   In both cases, the model reads the schema's field names and descriptions as input tokens when generating values.
 
+### Best Practices & Trade-offs
+- **Treat `description` as prompt engineering:** Write clear, specific instructions about what the field should contain (format, count, tone, or constraints).
+- **Use clear field names:** Semantic names like `rewritten_queries` communicate intent better to the LLM than cryptic abbreviations like `mq_list`.
+- **Be explicit with inner types:** Prefer `list[str]` over bare `List`. Bare `List` omits `"items": {"type": "string"}` from the JSON Schema, which can cause validation errors or strict schema rejections (especially on Gemini).
+- **Mind token cost & duplication:** Descriptions count toward **input tokens** on every request. Keep them concise, and avoid pasting long duplicate instructions in both your system prompt and every field description.
 
+---
 
+## 17. Implicit Query Embedding in Hybrid RAG & Batch Retrieval for Multi-Query
 
+### Questions
+1. In our previous hybrid RAG code (`vector_store.similarity_search(query=user_query, k=15)`), did we embed the query separately or did `QdrantVectorStore` do it implicitly?
+2. How do we batch-embed multiple generated queries and retrieve multiple result lists at once?
 
+### 1. Implicit Query Embedding in `QdrantVectorStore`
+- **It happened implicitly.** We only passed the raw string `user_query` to `self.vector_store.similarity_search(query=user_query, k=15)`.
+- Under the hood (when `retrieval_mode=RetrievalMode.HYBRID`), `QdrantVectorStore.similarity_search_with_score()` automatically:
+  1. Calls `self.embeddings.embed_query(query)` (Gemini dense embedding with `task_type="RETRIEVAL_QUERY"`).
+  2. Calls `self.sparse_embeddings.embed_query(query)` (FastEmbed BM25 query embedding).
+  3. Sends both vectors in one `client.query_points(prefetch=[dense_prefetch, sparse_prefetch], query=FusionQuery(fusion=Fusion.RRF), ...)` call to Qdrant.
+- **Limitation for Multi-Query:** `similarity_search()` only takes a single `query: str`, so looping over 5 queries makes 5 sequential embedding calls and 5 sequential Qdrant requests.
 
+### 2. Two Ways to Retrieve Multiple Query Lists at Once
 
+#### Option A: LangChain Concurrent Batch (`retriever.batch(queries)`)
+- **How it works:** Wrap `self.vector_store.as_retriever(search_kwargs={"k": 15})` and call `.batch(queries)` → returns `list[list[Document]]`.
+- **Under the hood:** Runs `similarity_search()` in parallel via a **thread pool** (concurrent calls, *not* a single batched API request).
+- **Trade-off:** Very little code and reuses `QdrantVectorStore` directly, but still sends 5 separate dense-embedding requests and 5 separate Qdrant requests (in parallel).
+
+#### Option B: True Native Batching (Batch Embed + Qdrant `query_batch_points`)
+1. **Batch dense embeddings (1 Gemini API call):**
+   - Call `self.embeddings.embed_documents(queries, task_type="RETRIEVAL_QUERY")`.
+   - **Critical Gotcha:** `embed_documents()` defaults to `task_type="RETRIEVAL_DOCUMENT"`, whereas queries need `task_type="RETRIEVAL_QUERY"` because Gemini embeddings are asymmetric.
+2. **Sparse BM25 query embeddings (local CPU, <1ms):**
+   - Use `[self.sparse_embeddings.embed_query(q) for q in queries]` (not `embed_documents()`).
+   - **Critical Gotcha:** In `FastEmbedSparse`, `embed_documents()` runs document-mode BM25 (`_model.embed`), while `embed_query()` runs query-mode BM25 (`_model.query_embed`).
+3. **Single batched Qdrant RPC (`query_batch_points`):**
+   - Build one `models.QueryRequest` per query (each with the two `Prefetch` objects using `vector_store.vector_name` (`""`) and `vector_store.sparse_vector_name` (`"langchain-sparse"`), fused with `FusionQuery(fusion=Fusion.RRF)`, `with_payload=True`).
+   - Send all requests in **1 network call** via `self.vector_store.client.query_batch_points(collection_name=..., requests=...)`.
+- **Trade-off:** Lowest network latency and API quota usage (1 embedding call + 1 Qdrant RPC), at the cost of manually building `QueryRequest` objects and unpacking payloads.
+
+### Key Pitfall with `with_structured_output()`
+- Passing `schema=MyModel.model_json_schema()` (a dict) makes LangChain return a plain `dict` (so `response.field` raises `AttributeError`).
+- Pass the **Pydantic class itself** (`schema=MyModel`) so LangChain both generates the JSON Schema *and* parses/validates the response back into a `MyModel` instance.
+
+---
+
+## 18. LangChain `retriever.map()` vs. `retriever.batch()` vs. True Batching
+
+### Question
+What is `retriever.map()` used for in LangChain, and does it do true batching?
+
+### What It Is & How It Works Under the Hood
+- `.map()` is a method on any LangChain `Runnable` (including `vector_store.as_retriever()`) that wraps it in a `RunnableEach`.
+- It turns a `Runnable[str, list[Document]]` into a `Runnable[list[str], list[list[Document]]]`.
+- Internally, calling `retriever.map().invoke(queries)` **literally calls `retriever.batch(queries)`** (verified in `langchain_core/runnables/base.py`, `RunnableEach._invoke`).
+
+### Is It True Batching?
+- **No — it is thread-pool concurrency, identical to `retriever.batch()`.**
+- For 5 queries, it runs 5 `similarity_search()` calls in parallel across threads (cutting wall-clock latency), **not** 1 batched Gemini embedding API call + 1 batched Qdrant RPC.
+
+### Why `.map()` Exists (When to Use Each)
+- **`retriever.map()`:** Use inside an **LCEL pipe chain (`|`)** when the previous step outputs a `list[str]` (e.g. `query_gen_chain | retriever.map() | fuse_docs`). Because `|` always calls `.invoke()` on the next step, `| retriever` would fail on a `list[str]`, whereas `| retriever.map()` maps each query and outputs `list[list[Document]]`.
+- **`retriever.batch(queries)`:** Use in regular Python methods when you already hold `queries: list[str]` imperatively.
+- **True native batching (`embed_documents(..., task_type="RETRIEVAL_QUERY")` + `client.query_batch_points()`):** Use when you want **1 embedding API call + 1 Qdrant RPC** instead of N parallel requests.
+
+---
+
+## 19. Simple Deduplication After Multi-Query Retrieval (`doc.metadata["_id"]`)
+
+### Question
+How do we build a simple hash-map deduplication layer for multi-query retrieval when we didn't manually store a unique chunk ID in metadata? Does each retrieved chunk already have a unique attribute?
+
+### Answer
+**Yes — Qdrant + `langchain-qdrant` already give every retrieved chunk a unique ID automatically in `doc.metadata["_id"]`.**
+- During `from_documents()`, `langchain-qdrant` generates a UUID for every Qdrant point automatically if no `ids` are passed.
+- During retrieval (`QdrantVectorStore._document_from_point()`), `langchain-qdrant` injects that point's UUID into `doc.metadata["_id"]` (and the collection name into `doc.metadata["_collection_name"]`).
+
+### Deduplication Key Trade-offs (Hash Map / `dict`)
+A plain Python `dict` (`unique_docs[key] = doc`, then `list(unique_docs.values())`) gives O(1) lookup, O(N) total time, and preserves insertion order (Python 3.7+).
+- **Key = `doc.metadata["_id"]` (Qdrant point ID):**
+  - *Pros:* Short UUID string, guaranteed unique per Qdrant point, fast and idiomatic for Qdrant.
+  - *Edge case:* Won't collapse identical text if the same transcript was ever indexed twice under different point IDs.
+- **Key = `doc.page_content`:**
+  - *Pros:* Collapses identical text even across duplicate DB points and is vector-DB agnostic.
+  - *Cons:* Hashes full chunk strings (negligible for ~50–100 chunks).
+- **Safe default:** `doc.metadata.get("_id") or doc.page_content` uses Qdrant's point ID with a safe text fallback.
 
 

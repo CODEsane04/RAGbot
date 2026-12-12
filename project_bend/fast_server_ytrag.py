@@ -1,7 +1,7 @@
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 from typing import List
-from main import Indexing, Retrieval
+from main import Indexing, Retrieval, Query_translation
 from langchain_core.prompts import PromptTemplate
 from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
 from langchain_core.output_parsers import StrOutputParser
@@ -13,6 +13,7 @@ app = FastAPI()
 # loading the model from disak to RAM time time which increases latency, making every request lasting to seconds
 # with this global initialization, the models will load once, when the server starts & will stay in memory as long as the server keeps runnings
 retriever = Retrieval()
+query_translator = Query_translation()
 
 #======================================
         #SCHEMAS
@@ -34,13 +35,19 @@ class User_querry(BaseModel) :
 #======================================
         #HELPER FUNCTIONS
 #======================================
-def retrieve_context(user_query : str) :
+def retrieve_context_hybrid(user_query : str) :
     
     top_k_docs = retriever.retireve_topk(user_query=user_query)
 
     re_ranked_list = retriever.rerank_topk(topk_docs=top_k_docs, user_query=user_query)
 
     return re_ranked_list
+
+def retrieve_context_hybrid_multi_query(user_query) :
+
+    re_reanked_list = query_translator.multi_query_translation(user_query)
+
+    return re_reanked_list
 #======================================
 
 #
@@ -93,8 +100,6 @@ def get_health() :
 def index_url(payload : URL_request) :
     yt_url = payload.url
 
-    
-
     try :
 
         #make an instance of the Indexing class
@@ -117,7 +122,7 @@ def index_url(payload : URL_request) :
 def answer_user_query(payload : User_querry) :
     user_query = payload.query
 
-    retrieved_context = retrieve_context(user_query=user_query)
+    retrieved_context = retrieve_context_hybrid_multi_query(user_query=user_query)
 
     chain = system_prompt | llm | parser
 

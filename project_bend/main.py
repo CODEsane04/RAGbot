@@ -1,4 +1,5 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from typing import List
 import re
 from youtube_transcript_api import YouTubeTranscriptApi
 from youtube_transcript_api.formatters import TextFormatter
@@ -29,6 +30,20 @@ client = QdrantClient(
 
 collection_name = "yt_rag"
 
+#============================================
+
+#============================================
+        #GLOBAL LLM DEFINITION
+#============================================
+
+llm_mq = ChatGoogleGenerativeAI(
+    model="gemma-4-26b-a4b-it",
+    temperature=0.7
+)
+
+
+#============================================
+        #YOUTUBE VIDEO TRANSCRIPTION CLASS
 #============================================
 
 class YouTubeTranscriber:
@@ -146,6 +161,10 @@ class Indexing :
 #============================================
 
 
+#============================================
+        #RETRIEVAL CLASS
+#============================================
+
 class Retrieval :
     def __init__(self):
         #self.user_query = user_query
@@ -191,3 +210,105 @@ class Retrieval :
 
         return re_ranked_list
 
+#============================================
+        #QUERY TRANSLATION CLASS
+#============================================
+
+class mq_response_schema(BaseModel) :
+    mq_list : List[str] = Field(description="Upon receieving a query and converting them into multiple queries, respond them in the form of a python list of strings")
+    
+
+class Query_translation :
+    def __init__(self):
+        self.structured_llm_mq = llm_mq.with_structured_output(schema=mq_response_schema.model_json_schema(), method="json_schema")
+        self.prompt_mq = PromptTemplate(
+            template="You are an AI language model assistant. Generate at most five different versions of the given user question to retrieve relevant documents from a vector database. Provide these by strictly following the output schema. Original question: {question}",
+            input_variables=["question"]
+        )
+
+        self.embeddings = GoogleGenerativeAIEmbeddings(
+            model="models/gemini-embedding-001"
+        )
+        self.sparse_embeddings = FastEmbedSparse(
+            model_name="Qdrant/bm25"
+        )
+        self.vector_store = QdrantVectorStore.from_existing_collection(
+            embedding=self.embeddings,
+            sparse_embedding=self.sparse_embeddings,
+            url=os.environ["QDRANT_URI"],
+            api_key=os.environ["QDRANT_API_KEY"],
+            collection_name="yt_rag",
+            retrieval_mode=RetrievalMode.HYBRID,
+            prefer_grpc=True
+        )
+
+        self.reranker = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
+        self.retriever = self.vector_store.as_retriever(
+            search_type="similarity",
+            search_kwargs={"k": 15},
+        )
+
+    def deduplication(self, final_list) :
+        unique_docs = {}
+
+        for lists in final_list :
+            for docs in lists :
+                doc_id = docs.metadata["_id"]
+
+                if doc_id not in unique_docs :
+                    unique_docs[doc_id] = docs 
+
+        dedup_list = list(unique_docs.values())
+
+        return dedup_list
+
+    def rerank_topk(self, topk_docs, user_query) :
+    
+            bi_enc_retrieval = topk_docs
+            
+            score_list = []
+        
+            for items in bi_enc_retrieval :
+                score = self.reranker.predict([(user_query, items.page_content)])
+                score_list.append([score, items])
+        
+            score_list.sort(key=lambda x : x[0], reverse=True)
+            re_ranked_list = []
+            for i in range(5) :
+                re_ranked_list.append(score_list[i][1].page_content)
+    
+            return re_ranked_list
+        
+
+    def multi_query_translation(self, user_query)  -> list :
+
+        user_query = user_query
+        
+        mq_chain = self.prompt_mq | self.structured_llm_mq
+        response = mq_chain.invoke({
+            "question" : user_query
+        })
+
+        mq_list_final = response["mq_list"]
+
+        results_per_query = self.retriever.batch(
+            mq_list_final,
+            config={
+                "max_concurrency" : 5
+            }
+        )
+
+        results_per_query #list of list of documents
+
+        dedup_list = self.deduplication(results_per_query)
+
+        #now we need to rerank
+        re_ranked_list = self.rerank_topk(dedup_list, user_query)
+
+        return re_ranked_list
+
+    
+
+
+
+        

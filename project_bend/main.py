@@ -247,6 +247,7 @@ class Query_translation :
             search_type="similarity",
             search_kwargs={"k": 15},
         )
+        self.mq_chain = self.prompt_mq | self.structured_llm_mq
 
     def deduplication(self, final_list) :
         unique_docs = {}
@@ -278,27 +279,71 @@ class Query_translation :
                 re_ranked_list.append(score_list[i][1].page_content)
     
             return re_ranked_list
-        
+    
+    def reci_rank_fusion(self, ranked_lists) :
 
-    def multi_query_translation(self, user_query)  -> list :
+        doc_scores = {}
+
+        for each_list in ranked_lists :
+            rank = 1
+            for docs in each_list :
+                doc_id = docs.metadata["_id"]
+                rrf_score = 1/(60 + rank)
+
+                if doc_id not in doc_scores : 
+                    doc_scores[doc_id] = [docs, rrf_score]
+                else :
+                    doc_scores[doc_id][1] += rrf_score
+
+                rank += 1
+        # now doc_scores have all the unique docs, with their cumulative rrf scores
+        # we now need to sort these, highest score -> lowest (higher rank to lower)
+
+        doc_with_score_list = []
+        for doc_id,value in doc_scores.items() :
+            doc_with_score_list.append([value[0],value[1]])
+
+        final_ranked_list = sorted(doc_with_score_list, key=lambda item : item[1], reverse=True)
+        final_ranked_docs = []
+
+        for lists in final_ranked_list :
+            final_ranked_docs.append(lists[0])
+
+        return final_ranked_docs
+
+    def multi_query_generator(self, user_query) -> list :
+        user_query = user_query
 
         user_query = user_query
+                
         
-        mq_chain = self.prompt_mq | self.structured_llm_mq
-        response = mq_chain.invoke({
+        response = self.mq_chain.invoke({
             "question" : user_query
         })
 
         mq_list_final = response["mq_list"]
 
+        return mq_list_final
+
+    def multi_query_retriever(self, multiple_query_list : list[str]) :
+
+
         results_per_query = self.retriever.batch(
-            mq_list_final,
+            multiple_query_list,
             config={
                 "max_concurrency" : 5
             }
         )
 
-        results_per_query #list of list of documents
+        return results_per_query
+
+    def multi_query_translation(self, user_query)  -> list :
+
+        user_query = user_query
+        
+        mq_list_final = self.multi_query_generator(user_query)
+
+        results_per_query = self.multi_query_retriever(mq_list_final)#list of list of documents
 
         dedup_list = self.deduplication(results_per_query)
 
@@ -307,7 +352,29 @@ class Query_translation :
 
         return re_ranked_list
 
-    
+    def rag_fusion(self, user_query) :
+        # rag fusion, eliminates the use of a deduplication layer, by intoducing a rrf layer, which handles both ranking, and deduplication
+
+        #formula : for a document in a ranked list it's score = 1 / k + rank
+        # we will maintain a hash map
+
+        # this layer comes after the multi query translation retrieval
+
+        multi_query_list = self.multi_query_generator(user_query)
+        docs_per_query = self.multi_query_retriever(multi_query_list)
+
+        #now we have to run rrf on this 'docs_per_query'
+        final_ranked_list_of_docs = self.reci_rank_fusion(docs_per_query)
+
+        if (len(final_ranked_list_of_docs) > 5) :
+            final_ranked_list_of_docs = final_ranked_list_of_docs[:5]
+
+        final_context = []
+        for docs in final_ranked_list_of_docs :
+            final_context.append(docs.page_content)
+
+        #return the final context
+        return final_context
 
 
 

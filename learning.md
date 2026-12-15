@@ -425,4 +425,31 @@ A plain Python `dict` (`unique_docs[key] = doc`, then `list(unique_docs.values()
   - *Cons:* Hashes full chunk strings (negligible for ~50–100 chunks).
 - **Safe default:** `doc.metadata.get("_id") or doc.page_content` uses Qdrant's point ID with a safe text fallback.
 
+---
+
+## 20. Context Isolation via Metadata Pre-Filtering (`video_id` Scoping in Hybrid RAG)
+
+### Problem
+When a user indexes multiple videos on the same topic into one Qdrant collection (`yt_rag`), querying about Video B without a filter lets semantically similar chunks from Video A enter the top-k results and pollute the LLM's context window.
+
+### Solution: Metadata Pre-Filtering on `"metadata.video_id"`
+- Pass a Qdrant `Filter` matching `"metadata.video_id"` to every retrieval call:
+  - Single video: `FieldCondition(key="metadata.video_id", match=MatchValue(value=video_id))`
+  - Multiple selected videos (future): `MatchAny(any=video_ids)`
+  - Global / all-videos search: `filter=None`
+
+### Why Pre-Filtering Matters (Pre-Filtering vs. Post-Filtering)
+- **Post-filtering (bad):** Retrieve global top-15 across all videos, then discard chunks from other videos. Video A can crowd out Video B, leaving fewer than `k` chunks (or zero).
+- **Pre-filtering in Qdrant Hybrid Search (what `QdrantVectorStore` does):** `langchain-qdrant` passes `filter` into **both** the dense `Prefetch` and sparse BM25 `Prefetch` stages. Using the existing `KEYWORD` payload index on `"metadata.video_id"`, Qdrant restricts both searches to Video B *before* scoring, guaranteeing a full top-`k` strictly from Video B.
+
+### How to Pass Per-Request Filters in LangChain + Qdrant
+- `self.vector_store.similarity_search(query=user_query, k=15, filter=qdrant_filter)`
+- `self.retriever.batch(queries, config={"max_concurrency": 5}, filter=qdrant_filter)` (forwards `filter` to `similarity_search` per call — no model reloading)
+- Or `self.vector_store.as_retriever(search_kwargs={"k": 15, "filter": qdrant_filter}).batch(queries)` (lightweight wrapper, does not reload embeddings or reranker).
+
+### End-to-End Wiring Checklist
+1. **Indexing:** Already stores `"video_id"` in chunk metadata and creates the `KEYWORD` payload index on `"metadata.video_id"`, and `/send_url` already returns `video_id`.
+2. **API Request (`/ask_ques`):** Accept `video_id` alongside `query` (required for single-video chat, or `Optional[str] = None` to keep global search possible).
+3. **Retrieval & Reranking:** Thread `video_id` into retrieval methods, and guard `rerank_topk` against fewer than 5 (or 0) returned chunks (`min(5, len(score_list))`).
+
 

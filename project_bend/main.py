@@ -211,21 +211,48 @@ class Retrieval :
         return re_ranked_list
 
 #============================================
-        #QUERY TRANSLATION CLASS
+        #SCHEMA DEFINITIONS
 #============================================
 
 class mq_response_schema(BaseModel) :
     mq_list : List[str] = Field(description="Upon receieving a query and converting them into multiple queries, respond them in the form of a python list of strings")
     
+class decomp_schema(BaseModel) :
+    ques_list : list[str] = Field(description="list of strings, where each string is a decomposed question")
+
+class decomp_context_schema(BaseModel) :
+    ans : str = Field(description="answer generated using the question and the list of context")
+
+#============================================
+        #QUERY TRANSLATION CLASS
+#============================================
 
 class Query_translation :
     def __init__(self):
+
+        #---------- structured LLM's----------------
         self.structured_llm_mq = llm_mq.with_structured_output(schema=mq_response_schema.model_json_schema(), method="json_schema")
+        self.structured_llm_decomp = llm_mq.with_structured_output(schema=decomp_schema.model_json_schema(), method="json_schema")
+        self.structured_llm_decomp_context = llm_mq.with_structured_output(schema=decomp_context_schema.model_json_schema(), method="json_schema")
+
+
+        #---------- prompts----------------
         self.prompt_mq = PromptTemplate(
             template="You are an AI language model assistant. Generate at most five different versions of the given user question to retrieve relevant documents from a vector database. Provide these by strictly following the output schema. Original question: {question}",
             input_variables=["question"]
         )
 
+        self.prompt_decomp = PromptTemplate(
+            template="You are an intermediate agent, whose job is to take a complex user's query & decompose it into into simpler sub questions which focus on different parts of the complex question & which when aswered individually & combined into one will help form a better & clear answer for the overall complex question. Here is the user query : {user_query}",
+            input_variables=["user_query"]
+        )
+
+        self.prompt_decomp_context = PromptTemplate(
+            template="Given a question : {ques} & the list of context : {context_list}, using the context as the only source of knowledge, generate the answer for the asked question, if the context does not matches or is not enough to answer the query simply respond with 'NaN'",
+            input_variables=["ques", "context_list"]
+        )
+
+        #-------------------------------------
         self.embeddings = GoogleGenerativeAIEmbeddings(
             model="models/gemini-embedding-001"
         )
@@ -247,7 +274,12 @@ class Query_translation :
             search_type="similarity",
             search_kwargs={"k": 15},
         )
+
+        #---------- CHAINS ----------------
         self.mq_chain = self.prompt_mq | self.structured_llm_mq
+        self.decomp_chain = self.prompt_decomp | self.structured_llm_decomp
+        self.decomp_context_chain = self.prompt_decomp_context | self.structured_llm_decomp_context
+        
 
     def deduplication(self, final_list) :
         unique_docs = {}
@@ -376,6 +408,56 @@ class Query_translation :
         #return the final context
         return final_context
 
+    def multi_query_decomposition(self, user_query) :
+
+        response = self.decomp_chain.invoke({
+            "user_query" : user_query
+        })
+
+        decomp_query_list = response["ques_list"]
+        return decomp_query_list
+
+    def decomp_context_generator(self, user_query) :
+
+        decomp_ques_list = self.multi_query_decomposition(user_query)
+
+        per_decomp_ques_context = self.multi_query_retriever(decomp_ques_list)
+        # in per_decomp_ques_context, each query has a context of 15 docs, need to get only the top 5 or 7 for each
+        
+
+        final_per_decomp_ques_context = []
+        index = 0
+
+        # only kept top5 of each context list
+        for doc_lists in per_decomp_ques_context :
+            inter_list = self.rerank_topk(doc_lists, decomp_ques_list[index])
+            final_per_decomp_ques_context.append(inter_list)
+            index += 1
+
+        batch_inputs = []
+
+        for sub_ques, doc_list in zip(decomp_ques_list, final_per_decomp_ques_context) :
+            batch_inputs.append({
+                "ques" : sub_ques,
+                "context_list" : doc_list 
+            })
+
+        sub_answers_list = self.decomp_context_chain.batch(
+            batch_inputs,
+            config={
+                "max_concurrency" : 5
+            },
+        )
+
+        final_decomp_context = []
+        for ques, ans in zip(decomp_ques_list, sub_answers_list) :
+            final_decomp_context.append([ques,ans["ans"]])
+        
+
+        return final_decomp_context
+       
+
+        
 
 
         

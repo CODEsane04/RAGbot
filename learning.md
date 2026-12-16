@@ -452,4 +452,26 @@ When a user indexes multiple videos on the same topic into one Qdrant collection
 2. **API Request (`/ask_ques`):** Accept `video_id` alongside `query` (required for single-video chat, or `Optional[str] = None` to keep global search possible).
 3. **Retrieval & Reranking:** Thread `video_id` into retrieval methods, and guard `rerank_topk` against fewer than 5 (or 0) returned chunks (`min(5, len(score_list))`).
 
+---
+
+## 21. Batching LLM Calls in LangChain (`chain.batch()` & `abatch()`)
+
+### Question
+Just like we batched a retriever on multiple queries (`retriever.batch(...)`), how can we batch LLM calls?
+
+### Mental Model (How It Works)
+- Every LangChain LLM (`ChatGoogleGenerativeAI`) and LCEL chain (`prompt | llm | parser`) implements the same **`Runnable`** interface as a retriever.
+- Calling `chain.batch(inputs, config={"max_concurrency": 5})` (or `await chain.abatch(...)` in async code):
+  - Takes a **`list` of inputs** in the exact same shape `.invoke()` expects (e.g., `[{"question": q1, "context": ctx1}, {"question": q2, "context": ctx2}, ...]`).
+  - Runs the LLM API calls **concurrently** via a thread pool (or `asyncio` for `abatch`) and returns `list[Output]` in the **exact input order**.
+- **Important distinction:** `chain.batch()` reduces **wall-clock latency** via concurrent real-time API calls (not fewer tokens or fewer billed requests, and distinct from provider offline Batch APIs meant for async bulk jobs).
+
+### Production Gotchas & Controls
+- **Cap concurrency (`config={"max_concurrency": 5}`):** Prevents hitting provider RPM (requests-per-minute) `429` rate limits.
+- **Partial failure handling (`return_exceptions=True`):** Prevents one failed sub-call from discarding all other completed responses in the batch.
+
+### Architectural Trade-off in Query Decomposition
+- **Independent / Parallel Decomposition (uses `chain.batch()`):** Answer all sub-questions in parallel, then synthesize one final answer. Fast (~1 parallel LLM round + 1 synthesis call); best for multi-aspect questions where sub-questions don't depend on each other.
+- **Sequential / Recursive Decomposition (cannot batch):** Feed `(q1, a1)` into `q2`, then `(q1, a1, q2, a2)` into `q3`. Higher latency (serial calls), but required for multi-hop questions where later sub-questions depend on earlier answers.
+
 

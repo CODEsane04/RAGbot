@@ -474,4 +474,26 @@ Just like we batched a retriever on multiple queries (`retriever.batch(...)`), h
 - **Independent / Parallel Decomposition (uses `chain.batch()`):** Answer all sub-questions in parallel, then synthesize one final answer. Fast (~1 parallel LLM round + 1 synthesis call); best for multi-aspect questions where sub-questions don't depend on each other.
 - **Sequential / Recursive Decomposition (cannot batch):** Feed `(q1, a1)` into `q2`, then `(q1, a1, q2, a2)` into `q3`. Higher latency (serial calls), but required for multi-hop questions where later sub-questions depend on earlier answers.
 
+---
+
+## 22. Few-Shot Prompting for Step-Back RAG: `PromptTemplate` vs. `ChatPromptTemplate` + `FewShotChatMessagePromptTemplate`
+
+### Question
+For Step-Back prompting (which relies on few-shot examples), should I stick with `PromptTemplate` or is there a better way in LangChain?
+
+### Mental Model (Why Chat Templates Beat `PromptTemplate` for Few-Shot)
+- `PromptTemplate` flattens instructions, examples, and the user's query into **one single `HumanMessage` string**.
+- Modern chat models (`ChatGoogleGenerativeAI` / Gemma / Gemini) are instruction-tuned on **role-separated conversation turns**: `system` → `human` → `ai` → `human` → `ai` → `human`.
+- Showing few-shot demonstrations as real `human`/`ai` message turns (with task rules in `system`) matches the model's post-training format, so the model follows the step-back abstraction pattern much more reliably.
+
+### Three Options & Trade-offs
+1. **Flat `PromptTemplate`:** Familiar, no new classes — *but* no role separation and messy multiline strings that are harder to maintain.
+2. **`ChatPromptTemplate` + `FewShotChatMessagePromptTemplate` (Recommended):**
+   - Keeps examples as clean structured data (`[{"input": ..., "output": ...}]`), formats each pair as `("human", "{input}")` + `("ai", "{output}")`, and composes them inside `ChatPromptTemplate.from_messages([("system", ...), few_shot_prompt, ("human", "{question}")])`.
+   - Clean separation of data vs. template; easy to scale or swap in dynamic example selectors later.
+3. **Inline `ChatPromptTemplate.from_messages([...])`:** Same `system`/`human`/`ai` turn benefits with fewer lines when you only have 2–3 static examples, though examples are hardcoded inside the message list.
+
+### Subtle Gotcha with `with_structured_output`
+- If few-shot `ai` turns show plain text while `with_structured_output(..., method="json_schema")` demands JSON (e.g. `{"resp": "..."}`), smaller/open-weights models can occasionally experience format tension. Either keep `ai` examples aligned with your schema or—since Step-Back only needs a single string—use `StrOutputParser()` if structured JSON isn't needed.
+
 

@@ -11,7 +11,7 @@ import os
 from langchain_qdrant import QdrantVectorStore, FastEmbedSparse, RetrievalMode
 from dotenv import load_dotenv
 from sentence_transformers import CrossEncoder
-from langchain_core.prompts import PromptTemplate
+from langchain_core.prompts import PromptTemplate, ChatPromptTemplate, FewShotChatMessagePromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 
 from qdrant_client import QdrantClient
@@ -41,6 +41,10 @@ llm_mq = ChatGoogleGenerativeAI(
     temperature=0.7
 )
 
+llm_gen = ChatGoogleGenerativeAI(
+     model="gemma-4-26b-a4b-it",
+    temperature=0.2
+)
 
 #============================================
         #YOUTUBE VIDEO TRANSCRIPTION CLASS
@@ -223,6 +227,9 @@ class decomp_schema(BaseModel) :
 class decomp_context_schema(BaseModel) :
     ans : str = Field(description="answer generated using the question and the list of context")
 
+class step_back_resp_schema(BaseModel) :
+    resp : str = Field(description="The generated step back prompt as per the instructions")
+
 #============================================
         #QUERY TRANSLATION CLASS
 #============================================
@@ -234,7 +241,7 @@ class Query_translation :
         self.structured_llm_mq = llm_mq.with_structured_output(schema=mq_response_schema.model_json_schema(), method="json_schema")
         self.structured_llm_decomp = llm_mq.with_structured_output(schema=decomp_schema.model_json_schema(), method="json_schema")
         self.structured_llm_decomp_context = llm_mq.with_structured_output(schema=decomp_context_schema.model_json_schema(), method="json_schema")
-
+        self.structured_llm_step_back = llm_gen.with_structured_output(schema=step_back_resp_schema.model_json_schema(), method="json_schema")
 
         #---------- prompts----------------
         self.prompt_mq = PromptTemplate(
@@ -250,6 +257,43 @@ class Query_translation :
         self.prompt_decomp_context = PromptTemplate(
             template="Given a question : {ques} & the list of context : {context_list}, using the context as the only source of knowledge, generate the answer for the asked question, if the context does not matches or is not enough to answer the query simply respond with 'NaN'",
             input_variables=["ques", "context_list"]
+        )
+
+        few_shot_examples = [
+            {
+                "input": "Why does FastAPI use Pydantic instead of raw dicts for request validation?",
+                "output": "How does request data validation work in FastAPI?",
+            },
+            {
+                "input": "Could the members of The Police perform lawful arrests?",
+                "output": "What can the members of The Police do?",
+            },
+            {
+                "input": "Why did my Qdrant Cloud filtered count() fail with a 400 Index required error?",
+                "output": "How do payload indexes and filtering work in Qdrant Cloud?",
+            },
+        ]
+
+        #format each example as human -> ai conversation turn
+        example_prompt = ChatPromptTemplate.from_messages(
+            [
+                ("human", "{input}"),
+                ("ai", "{output}"),
+            ]
+        )
+
+        # building the few shot message block
+        few_shot_prompt = FewShotChatMessagePromptTemplate(
+            example_prompt=example_prompt,
+            examples=few_shot_examples
+        )
+
+        self.step_back_prompt = ChatPromptTemplate.from_messages(
+            [
+                ("system", "You are an expert at stepping back to higher-level concepts. Given a specific user question, paraphrase it into a broader, more general step-back question that retrieves the underlying background principles. Follow the output schema strictly. Here are a few examples: "),
+                few_shot_prompt, # <-- expands into 4 messages here (2 human + 2 ai)
+                ("human", "{question}") # <-- the actual user query at runtime
+            ]
         )
 
         #-------------------------------------
@@ -279,6 +323,7 @@ class Query_translation :
         self.mq_chain = self.prompt_mq | self.structured_llm_mq
         self.decomp_chain = self.prompt_decomp | self.structured_llm_decomp
         self.decomp_context_chain = self.prompt_decomp_context | self.structured_llm_decomp_context
+        self.sb_query_generator_chain = self.step_back_prompt | self.structured_llm_step_back
         
 
     def deduplication(self, final_list) :
@@ -456,8 +501,32 @@ class Query_translation :
 
         return final_decomp_context
        
+    def step_back_query_generator(self, user_query) :
 
+        response = self.sb_query_generator_chain.invoke({
+            "question" : user_query,
+        })
+
+        step_back_query = response["resp"]
+        return step_back_query
         
+
+    def step_back_context_generator(self, user_query) :
+
+        step_back_query = self.step_back_query_generator(user_query)
+
+        sb_retrieval_docs, raw_retrieval_docs = self.retriever.batch([step_back_query, user_query])
+
+        rereanked_sb_docs = self.rerank_topk(sb_retrieval_docs, step_back_query)
+        reranked_raw_docs = self.rerank_topk(raw_retrieval_docs, user_query)
+
+        final_context = {
+            "user_query" : user_query,
+            "step_back_docs" : rereanked_sb_docs,
+            "raw_docs" : reranked_raw_docs
+        }
+
+        return final_context
 
 
         
